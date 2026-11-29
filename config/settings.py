@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     'notifications',
     'support',
     'adminpanel',
+    'pricing',
 ]
 
 MIDDLEWARE = [

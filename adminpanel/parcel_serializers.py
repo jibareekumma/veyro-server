@@ -52,7 +52,7 @@ class AdminParcelSerializer(serializers.ModelSerializer):
         if latest_event and latest_event.location:
             return latest_event.location
         return obj.sender_city
-
+ 
 
 class ParcelEventSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Shipment.STATUS_CHOICES)

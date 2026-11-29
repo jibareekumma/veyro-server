@@ -3,6 +3,8 @@
 from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
+from pricing.models import PricingSettings
+
 DELIVERY_PRICES = {
     'standard': 1250,
     'express': 1890,
@@ -53,24 +55,25 @@ def calculate_pricing(
     mode=None,
     method=None,
 ):
-    total = DELIVERY_PRICES[delivery_method]
+    config = PricingSettings.load()
+    total = config.delivery_price(delivery_method)
 
     if weight is not None:
         billable = chargeable_weight(weight, length, width, height, packages)
-        extra_kg = max(Decimal('0'), billable - INCLUDED_KG)
-        extra_cents = (extra_kg * PER_KG_CENTS[delivery_method]).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+        extra_kg = max(Decimal('0'), billable - config.included_kg)
+        extra_cents = (extra_kg * config.per_kg_cents(delivery_method)).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
         total += int(extra_cents)
 
-    mode_percent = MODE_PERCENT.get(mode, 100)
-    method_percent = METHOD_PERCENT.get(method, 100)
+    mode_percent = config.mode_percent(mode)
+    method_percent = config.method_percent(method)
     total = (total * mode_percent * method_percent + 5000) // 10000
 
-    fuel = (total * FUEL_PERCENT + 50) // 100
-    base = total - fuel - INSURANCE_CENTS
+    fuel = (total * config.fuel_percent + 50) // 100
+    base = total - fuel - config.insurance_cents
     return {
         'base_fee': base,
         'fuel_surcharge': fuel,
-        'insurance': INSURANCE_CENTS,
+        'insurance': config.insurance_cents,
         'total_cost': total,
     }
 
