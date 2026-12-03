@@ -32,10 +32,24 @@ def initials_for(name):
 
 class StaffSerializer(serializers.ModelSerializer):
     status = serializers.SerializerMethodField()
+    initials = serializers.SerializerMethodField()
+    avatar = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ('id', 'email', 'full_name', 'role', 'is_active', 'date_joined', 'status')
+        fields = (
+            'id',
+            'email',
+            'full_name',
+            'phone',
+            'role',
+            'is_active',
+            'date_joined',
+            'last_login',
+            'status',
+            'initials',
+            'avatar',
+        )
 
     def get_status(self, obj):
         if not obj.is_active:
@@ -43,6 +57,16 @@ class StaffSerializer(serializers.ModelSerializer):
         if not obj.has_usable_password():
             return 'invited'
         return 'active'
+
+    def get_initials(self, obj):
+        return initials_for(obj.full_name)
+
+    def get_avatar(self, obj):
+        request = self.context.get('request')
+        if request is None or not obj.avatar_updated:
+            return None
+        version = int(obj.avatar_updated.timestamp())
+        return request.build_absolute_uri(f'/api/auth/avatar/{obj.id}/') + f'?v={version}'
 
 
 class InviteStaffSerializer(serializers.Serializer):
@@ -52,6 +76,11 @@ class InviteStaffSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         return value.lower()
+
+
+class UpdateStaffSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=150, required=False)
+    role = serializers.ChoiceField(choices=INVITABLE_ROLES, required=False)
 
 
 class AcceptInviteSerializer(serializers.Serializer):

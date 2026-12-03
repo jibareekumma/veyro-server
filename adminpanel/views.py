@@ -28,6 +28,7 @@ from .serializers import (
     InviteStaffSerializer,
     NotifyCustomerSerializer,
     StaffSerializer,
+    UpdateStaffSerializer,
     activity_cutoff,
 )
 
@@ -58,13 +59,38 @@ def get_customer(pk):
     return get_object_or_404(customer_queryset(), pk=pk)
 
 
+def staff_queryset():
+    return (
+        User.objects.exclude(role=User.CUSTOMER)
+        .filter(deleted_at__isnull=True)
+        .defer('avatar_data')
+    )
+
+
+def get_staff_member(pk):
+    return get_object_or_404(staff_queryset(), pk=pk)
+
+
+def block_self(request, member):
+    if member.pk == request.user.pk:
+        return Response(
+            {'detail': 'You cannot change your own account.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return None
+
+
+def make_invite_token(user):
+    return signing.dumps({'uid': user.id}, salt=INVITE_SALT)
+
+
 class OverviewView(APIView):
     permission_classes = [IsStaffMember]
 
     def get(self, request):
         week_ago = timezone.now() - timedelta(days=7)
         customers = User.objects.filter(role=User.CUSTOMER, deleted_at__isnull=True)
-        staff = User.objects.exclude(role=User.CUSTOMER)
+        staff = staff_queryset()
         return Response({
             'total_customers': customers.count(),
             'new_customers_7d': customers.filter(date_joined__gte=week_ago).count(),
@@ -77,8 +103,8 @@ class StaffView(APIView):
     permission_classes = [IsSuperAdmin]
 
     def get(self, request):
-        staff = User.objects.exclude(role=User.CUSTOMER).order_by('-date_joined')
-        return Response(StaffSerializer(staff, many=True).data)
+        staff = staff_queryset().order_by('-date_joined')
+        return Response(StaffSerializer(staff, many=True, context={'request': request}).data)
 
     def post(self, request):
         serializer = InviteStaffSerializer(data=request.data)
@@ -92,7 +118,7 @@ class StaffView(APIView):
                 full_name=data['full_name'],
                 role=data['role'],
             )
-        elif user.is_staff_member and not user.has_usable_password():
+        elif user.is_staff_member and not user.has_usable_password() and user.deleted_at is None:
             user.full_name = data['full_name']
             user.role = data['role']
             user.save(update_fields=['full_name', 'role'])
@@ -101,11 +127,77 @@ class StaffView(APIView):
                 {'email': 'An account with this email already exists.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        token = signing.dumps({'uid': user.id}, salt=INVITE_SALT)
         return Response(
-            {'user': StaffSerializer(user).data, 'invite_token': token},
+            {'user': StaffSerializer(user, context={'request': request}).data, 'invite_token': make_invite_token(user)},
             status=status.HTTP_201_CREATED,
         )
+
+
+class StaffMemberView(APIView):
+    permission_classes = [IsSuperAdmin]
+
+    def patch(self, request, pk):
+        member = get_staff_member(pk)
+        blocked = block_self(request, member)
+        if blocked:
+            return blocked
+        serializer = UpdateStaffSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        changes = serializer.validated_data
+        for field, value in changes.items():
+            setattr(member, field, value)
+        if changes:
+            member.save(update_fields=list(changes.keys()))
+        return Response(StaffSerializer(member, context={'request': request}).data)
+
+    def delete(self, request, pk):
+        member = get_staff_member(pk)
+        blocked = block_self(request, member)
+        if blocked:
+            return blocked
+        if not member.has_usable_password():
+            member.delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        member.is_active = False
+        member.deleted_at = timezone.now()
+        member.avatar_data = None
+        member.avatar_type = ''
+        member.avatar_updated = None
+        member.save(update_fields=[
+            'is_active',
+            'deleted_at',
+            'avatar_data',
+            'avatar_type',
+            'avatar_updated',
+        ])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class StaffStateView(APIView):
+    permission_classes = [IsSuperAdmin]
+    make_active = False
+
+    def post(self, request, pk):
+        member = get_staff_member(pk)
+        blocked = block_self(request, member)
+        if blocked:
+            return blocked
+        member.is_active = self.make_active
+        member.save(update_fields=['is_active'])
+        return Response(StaffSerializer(member, context={'request': request}).data)
+
+
+class StaffReinviteView(APIView):
+    permission_classes = [IsSuperAdmin]
+
+    def post(self, request, pk):
+        member = get_staff_member(pk)
+        if not member.is_active or member.has_usable_password():
+            return Response(
+                {'detail': 'Only pending invites can be resent.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({'invite_token': make_invite_token(member)})
 
 
 class AcceptInviteView(APIView):
