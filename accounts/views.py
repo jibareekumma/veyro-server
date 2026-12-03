@@ -1,4 +1,5 @@
 
+
 import os
 
 from django.contrib.auth import authenticate, get_user_model
@@ -48,12 +49,21 @@ class LoginView(APIView):
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = authenticate(
-            request,
-            username=serializer.validated_data['email'].lower(),
-            password=serializer.validated_data['password'],
-        )
+        email = serializer.validated_data['email'].lower()
+        password = serializer.validated_data['password']
+        user = authenticate(request, username=email, password=password)
         if user is None:
+            candidate = User.objects.filter(email__iexact=email).first()
+            if (
+                candidate
+                and not candidate.is_active
+                and candidate.deleted_at is None
+                and candidate.check_password(password)
+            ):
+                return Response(
+                    {'detail': 'Your account has been suspended. Please contact support.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             return Response(
                 {'detail': 'Invalid email or password.'},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -148,4 +158,3 @@ class AvatarImageView(APIView):
         response = HttpResponse(bytes(user.avatar_data), content_type=user.avatar_type or 'image/jpeg')
         response['Cache-Control'] = 'public, max-age=31536000, immutable'
         return response
-    

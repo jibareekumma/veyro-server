@@ -4,6 +4,10 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.core import signing
+from django.core.paginator import Paginator
+from django.db.models import Count, Exists, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Coalesce
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny
@@ -12,14 +16,46 @@ from rest_framework.views import APIView
 
 from accounts.serializers import UserSerializer
 from accounts.views import build_tokens
+from notifications.models import Notification
+from shipments.models import Shipment
 
-from .permissions import IsStaffMember, IsSuperAdmin
-from .serializers import AcceptInviteSerializer, InviteStaffSerializer, StaffSerializer
+from .permissions import CanManageCustomers, IsStaffMember, IsSuperAdmin
+from .serializers import (
+    AcceptInviteSerializer,
+    CustomerDetailSerializer,
+    CustomerListSerializer,
+    CustomerShipmentSerializer,
+    InviteStaffSerializer,
+    NotifyCustomerSerializer,
+    StaffSerializer,
+    activity_cutoff,
+)
 
 User = get_user_model()
 
 INVITE_SALT = 'veyro-staff-invite'
 INVITE_MAX_AGE = 60 * 60 * 24 * 7
+
+CUSTOMER_PAGE_SIZE = 10
+
+
+def customer_queryset():
+    cutoff = activity_cutoff()
+    own = Shipment.objects.filter(user=OuterRef('pk'))
+    count_subquery = own.order_by().values('user').annotate(total=Count('id')).values('total')
+    return (
+        User.objects.filter(role=User.CUSTOMER, deleted_at__isnull=True)
+        .defer('avatar_data')
+        .annotate(
+            shipment_count=Coalesce(Subquery(count_subquery), Value(0)),
+            last_shipment_at=Subquery(own.order_by('-created_at').values('created_at')[:1]),
+            has_recent_shipment=Exists(own.filter(created_at__gte=cutoff)),
+        )
+    )
+
+
+def get_customer(pk):
+    return get_object_or_404(customer_queryset(), pk=pk)
 
 
 class OverviewView(APIView):
@@ -27,7 +63,7 @@ class OverviewView(APIView):
 
     def get(self, request):
         week_ago = timezone.now() - timedelta(days=7)
-        customers = User.objects.filter(role=User.CUSTOMER)
+        customers = User.objects.filter(role=User.CUSTOMER, deleted_at__isnull=True)
         staff = User.objects.exclude(role=User.CUSTOMER)
         return Response({
             'total_customers': customers.count(),
@@ -102,3 +138,127 @@ class AcceptInviteView(APIView):
             'user': UserSerializer(user, context={'request': request}).data,
             'tokens': build_tokens(user),
         })
+
+
+class CustomerListView(APIView):
+    permission_classes = [IsStaffMember]
+
+    def get(self, request):
+        queryset = customer_queryset()
+        cutoff = activity_cutoff()
+        recent = Q(date_joined__gte=cutoff) | Q(has_recent_shipment=True)
+
+        search = request.query_params.get('search', '').strip()
+        if search:
+            queryset = queryset.filter(
+                Q(full_name__icontains=search)
+                | Q(email__icontains=search)
+                | Q(phone__icontains=search)
+            )
+
+        status_key = request.query_params.get('status', '')
+        if status_key == 'active':
+            queryset = queryset.filter(is_active=True).filter(recent)
+        elif status_key == 'inactive':
+            queryset = queryset.filter(is_active=True).exclude(recent)
+        elif status_key == 'suspended':
+            queryset = queryset.filter(is_active=False)
+
+        joined = request.query_params.get('joined', '')
+        if joined in ('7', '30', '90'):
+            queryset = queryset.filter(date_joined__gte=timezone.now() - timedelta(days=int(joined)))
+
+        paginator = Paginator(queryset.order_by('-date_joined', '-id'), CUSTOMER_PAGE_SIZE)
+        page = paginator.get_page(request.query_params.get('page'))
+        return Response({
+            'count': paginator.count,
+            'page': page.number,
+            'num_pages': paginator.num_pages,
+            'page_size': CUSTOMER_PAGE_SIZE,
+            'results': CustomerListSerializer(
+                page.object_list,
+                many=True,
+                context={'request': request},
+            ).data,
+        })
+
+
+class CustomerStatsView(APIView):
+    permission_classes = [IsStaffMember]
+
+    def get(self, request):
+        queryset = customer_queryset()
+        live = queryset.filter(is_active=True)
+        recent = Q(date_joined__gte=activity_cutoff()) | Q(has_recent_shipment=True)
+        week_ago = timezone.now() - timedelta(days=7)
+        return Response({
+            'total': queryset.count(),
+            'new_7d': queryset.filter(date_joined__gte=week_ago).count(),
+            'active': live.filter(recent).count(),
+            'inactive': live.exclude(recent).count(),
+            'suspended': queryset.filter(is_active=False).count(),
+        })
+
+
+class CustomerDetailView(APIView):
+
+    def get_permissions(self):
+        if self.request.method == 'DELETE':
+            return [IsSuperAdmin()]
+        return [IsStaffMember()]
+
+    def get(self, request, pk):
+        customer = get_customer(pk)
+        return Response(CustomerDetailSerializer(customer, context={'request': request}).data)
+
+    def delete(self, request, pk):
+        customer = get_customer(pk)
+        customer.is_active = False
+        customer.deleted_at = timezone.now()
+        customer.avatar_data = None
+        customer.avatar_type = ''
+        customer.avatar_updated = None
+        customer.save(update_fields=[
+            'is_active',
+            'deleted_at',
+            'avatar_data',
+            'avatar_type',
+            'avatar_updated',
+        ])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CustomerShipmentsView(APIView):
+    permission_classes = [IsStaffMember]
+
+    def get(self, request, pk):
+        customer = get_customer(pk)
+        shipments = customer.shipments.order_by('-created_at')[:100]
+        return Response(CustomerShipmentSerializer(shipments, many=True).data)
+
+
+class CustomerStateView(APIView):
+    permission_classes = [CanManageCustomers]
+    make_active = False
+
+    def post(self, request, pk):
+        customer = get_customer(pk)
+        customer.is_active = self.make_active
+        customer.save(update_fields=['is_active'])
+        return Response(CustomerDetailSerializer(customer, context={'request': request}).data)
+
+
+class CustomerNotifyView(APIView):
+    permission_classes = [CanManageCustomers]
+
+    def post(self, request, pk):
+        customer = get_customer(pk)
+        serializer = NotifyCustomerSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        Notification.objects.create(
+            user=customer,
+            kind='admin_alert',
+            title=serializer.validated_data['title'],
+            message=serializer.validated_data['message'],
+        )
+        return Response({'sent': True}, status=status.HTTP_201_CREATED)
