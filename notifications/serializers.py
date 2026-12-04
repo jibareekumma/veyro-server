@@ -15,6 +15,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             'title',
             'message',
             'tracking_id',
+            'ticket_id',
             'is_read',
             'created_at',
         )

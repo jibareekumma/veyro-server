@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from notifications.models import Notification
+from notifications.services import SUPPORT_ROLES, notify_staff
 
 from .models import Ticket
 from .pagination import TicketPagination
@@ -51,6 +52,14 @@ class TicketListCreateView(ListCreateAPIView):
             title='Support ticket created',
             message=f'Your ticket {ticket.ticket_id} has been received.',
             tracking_id=ticket.tracking_id,
+        )
+        notify_staff(
+            'ticket',
+            'New support ticket',
+            f'{self.request.user.full_name} opened {ticket.ticket_id}: {ticket.subject}',
+            tracking_id=ticket.tracking_id,
+            ticket_id=ticket.ticket_id,
+            roles=SUPPORT_ROLES,
         )
 
 

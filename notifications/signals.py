@@ -1,11 +1,14 @@
 
 
+from django.contrib.auth import get_user_model
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
 from shipments.models import Shipment, ShipmentEvent
 
-from .services import notify, notify_staff
+from .services import OPERATIONS_ROLES, SUPPORT_ROLES, notify, notify_staff
+
+User = get_user_model()
 
 SELF_EVENT_NOTES = {'Shipment created', 'Shipment details updated'}
 
@@ -37,6 +40,7 @@ def shipment_created(sender, instance, created, **kwargs):
         f'{instance.user.full_name} created shipment {instance.tracking_id}.',
         instance.tracking_id,
         exclude_user=instance.user,
+        roles=OPERATIONS_ROLES,
     )
 
 
@@ -54,4 +58,16 @@ def shipment_event_created(sender, instance, created, **kwargs):
         STATUS_TITLES.get(instance.status, 'Shipment updated'),
         message[:255],
         shipment.tracking_id,
+    )
+
+
+@receiver(post_save, sender=User)
+def customer_registered(sender, instance, created, **kwargs):
+    if not created or instance.role != 'customer':
+        return
+    notify_staff(
+        'account',
+        'New customer registered',
+        f'{instance.full_name} ({instance.email}) just created an account.',
+        roles=SUPPORT_ROLES,
     )

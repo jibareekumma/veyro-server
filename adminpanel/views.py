@@ -17,6 +17,7 @@ from rest_framework.views import APIView
 from accounts.serializers import UserSerializer
 from accounts.views import build_tokens
 from notifications.models import Notification
+from notifications.services import ADMIN_ONLY, notify_staff
 from shipments.models import Shipment
 
 from .permissions import CanManageCustomers, IsStaffMember, IsSuperAdmin
@@ -38,6 +39,10 @@ INVITE_SALT = 'veyro-staff-invite'
 INVITE_MAX_AGE = 60 * 60 * 24 * 7
 
 CUSTOMER_PAGE_SIZE = 10
+
+
+def alert_admins(kind, title, message, actor=None):
+    notify_staff(kind, title, message, exclude_user=actor, roles=ADMIN_ONLY)
 
 
 def customer_queryset():
@@ -127,6 +132,12 @@ class StaffView(APIView):
                 {'email': 'An account with this email already exists.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        alert_admins(
+            'staff',
+            'Staff invited',
+            f'{request.user.full_name} invited {user.full_name} as {user.get_role_display()}.',
+            request.user,
+        )
         return Response(
             {'user': StaffSerializer(user, context={'request': request}).data, 'invite_token': make_invite_token(user)},
             status=status.HTTP_201_CREATED,
@@ -144,10 +155,18 @@ class StaffMemberView(APIView):
         serializer = UpdateStaffSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         changes = serializer.validated_data
+        role_changed = 'role' in changes and changes['role'] != member.role
         for field, value in changes.items():
             setattr(member, field, value)
         if changes:
             member.save(update_fields=list(changes.keys()))
+        if role_changed:
+            alert_admins(
+                'staff',
+                'Staff role changed',
+                f'{request.user.full_name} changed {member.full_name} to {member.get_role_display()}.',
+                request.user,
+            )
         return Response(StaffSerializer(member, context={'request': request}).data)
 
     def delete(self, request, pk):
@@ -155,21 +174,28 @@ class StaffMemberView(APIView):
         blocked = block_self(request, member)
         if blocked:
             return blocked
+        name = member.full_name
         if not member.has_usable_password():
             member.delete()
-            return Response(status=status.HTTP_204_NO_CONTENT)
-        member.is_active = False
-        member.deleted_at = timezone.now()
-        member.avatar_data = None
-        member.avatar_type = ''
-        member.avatar_updated = None
-        member.save(update_fields=[
-            'is_active',
-            'deleted_at',
-            'avatar_data',
-            'avatar_type',
-            'avatar_updated',
-        ])
+        else:
+            member.is_active = False
+            member.deleted_at = timezone.now()
+            member.avatar_data = None
+            member.avatar_type = ''
+            member.avatar_updated = None
+            member.save(update_fields=[
+                'is_active',
+                'deleted_at',
+                'avatar_data',
+                'avatar_type',
+                'avatar_updated',
+            ])
+        alert_admins(
+            'staff',
+            'Staff removed',
+            f'{request.user.full_name} removed {name} from the staff list.',
+            request.user,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -184,6 +210,13 @@ class StaffStateView(APIView):
             return blocked
         member.is_active = self.make_active
         member.save(update_fields=['is_active'])
+        action = 'activated' if self.make_active else 'suspended'
+        alert_admins(
+            'staff',
+            f'Staff {action}',
+            f'{request.user.full_name} {action} the account of {member.full_name}.',
+            request.user,
+        )
         return Response(StaffSerializer(member, context={'request': request}).data)
 
 
@@ -226,6 +259,12 @@ class AcceptInviteView(APIView):
             )
         user.set_password(serializer.validated_data['password'])
         user.save(update_fields=['password'])
+        alert_admins(
+            'staff',
+            'Invite accepted',
+            f'{user.full_name} accepted the invite and joined as {user.get_role_display()}.',
+            user,
+        )
         return Response({
             'user': UserSerializer(user, context={'request': request}).data,
             'tokens': build_tokens(user),
@@ -305,6 +344,7 @@ class CustomerDetailView(APIView):
 
     def delete(self, request, pk):
         customer = get_customer(pk)
+        name = customer.full_name
         customer.is_active = False
         customer.deleted_at = timezone.now()
         customer.avatar_data = None
@@ -317,6 +357,12 @@ class CustomerDetailView(APIView):
             'avatar_type',
             'avatar_updated',
         ])
+        alert_admins(
+            'account',
+            'Customer deleted',
+            f'{request.user.full_name} deleted the customer {name}.',
+            request.user,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -337,6 +383,13 @@ class CustomerStateView(APIView):
         customer = get_customer(pk)
         customer.is_active = self.make_active
         customer.save(update_fields=['is_active'])
+        action = 'activated' if self.make_active else 'suspended'
+        alert_admins(
+            'account',
+            f'Customer {action}',
+            f'{request.user.full_name} {action} the account of {customer.full_name}.',
+            request.user,
+        )
         return Response(CustomerDetailSerializer(customer, context={'request': request}).data)
 
 

@@ -28,8 +28,8 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ('id', 'email', 'full_name', 'phone', 'country', 'role', 'avatar')
-        read_only_fields = ('role',)
+        fields = ('id', 'email', 'full_name', 'phone', 'country', 'role', 'avatar', 'date_joined', 'last_login')
+        read_only_fields = ('role', 'date_joined', 'last_login')
 
     def get_avatar(self, obj):
         if not obj.avatar_data:
@@ -40,6 +40,31 @@ class UserSerializer(serializers.ModelSerializer):
         if request:
             return request.build_absolute_uri(path)
         return path
+
+
+class UpdateProfileSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=150, required=False, allow_blank=False)
+    phone = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    country = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(required=False, allow_blank=True)
+    new_password = serializers.CharField()
+    confirm_password = serializers.CharField()
+
+    def validate(self, attrs):
+        user = self.context['request'].user
+        if user.has_usable_password():
+            if not user.check_password(attrs.get('current_password', '')):
+                raise serializers.ValidationError({'current_password': 'Current password is incorrect.'})
+        if attrs['new_password'] != attrs['confirm_password']:
+            raise serializers.ValidationError({'confirm_password': 'Passwords do not match.'})
+        try:
+            validate_password(attrs['new_password'], user=user)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError({'new_password': list(error.messages)})
+        return attrs
 
 
 class AvatarUploadSerializer(serializers.Serializer):

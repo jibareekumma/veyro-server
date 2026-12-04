@@ -3,6 +3,7 @@
 import os
 
 from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.models import update_last_login
 from django.http import Http404, HttpResponse
 from django.utils import timezone
 from google.auth.transport import requests as google_requests
@@ -16,9 +17,11 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from .serializers import (
     AvatarUploadSerializer,
+    ChangePasswordSerializer,
     GoogleLoginSerializer,
     LoginSerializer,
     RegisterSerializer,
+    UpdateProfileSerializer,
     UserSerializer,
 )
 
@@ -68,6 +71,7 @@ class LoginView(APIView):
                 {'detail': 'Invalid email or password.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
+        update_last_login(None, user)
         return Response({'user': UserSerializer(user, context={'request': request}).data, 'tokens': build_tokens(user)})
 
 
@@ -113,6 +117,7 @@ class GoogleLoginView(APIView):
                 {'detail': 'This account is disabled.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
+        update_last_login(None, user)
         return Response({'user': UserSerializer(user, context={'request': request}).data, 'tokens': build_tokens(user)})
 
 
@@ -121,6 +126,29 @@ class MeView(APIView):
 
     def get(self, request):
         return Response(UserSerializer(request.user, context={'request': request}).data)
+
+    def patch(self, request):
+        serializer = UpdateProfileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        changes = serializer.validated_data
+        user = request.user
+        for field, value in changes.items():
+            setattr(user, field, value)
+        if changes:
+            user.save(update_fields=list(changes.keys()))
+        return Response(UserSerializer(user, context={'request': request}).data)
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        user.set_password(serializer.validated_data['new_password'])
+        user.save(update_fields=['password'])
+        return Response({'detail': 'Password updated.'})
 
 
 class AvatarView(APIView):

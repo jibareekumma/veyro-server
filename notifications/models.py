@@ -11,6 +11,9 @@ class Notification(models.Model):
         ('admin_alert', 'Admin alert'),
         ('payment', 'Payment'),
         ('system', 'System'),
+        ('ticket', 'Support ticket'),
+        ('account', 'Account'),
+        ('staff', 'Staff'),
     ]
 
     user = models.ForeignKey(
@@ -22,9 +25,10 @@ class Notification(models.Model):
     title = models.CharField(max_length=150)
     message = models.CharField(max_length=255)
     tracking_id = models.CharField(max_length=20, blank=True)
+    ticket_id = models.CharField(max_length=20, blank=True)
     is_read = models.BooleanField(default=False)
-    created_at = models.DateTimeField(auto_now_add=True) 
-  
+    created_at = models.DateTimeField(auto_now_add=True)
+
     class Meta:
         ordering = ['-created_at', '-id']
         indexes = [
