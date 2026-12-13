@@ -46,8 +46,8 @@ INSTALLED_APPS = [
     'support',
     'adminpanel',
     'pricing',
-]
-
+] 
+ 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',

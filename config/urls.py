@@ -18,4 +18,4 @@ urlpatterns = [
     path('api/admin/', include('adminpanel.parcel_urls')),
 
     path('api/quotes/', QuoteView.as_view()),
-]
+]  
